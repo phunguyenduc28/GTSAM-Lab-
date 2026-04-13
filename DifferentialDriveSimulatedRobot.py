@@ -5,6 +5,14 @@ import scipy
 from roboticstoolbox.mobile.Animations import *
 import numpy as np
 
+def WrapAngle(angle):
+    """
+    Wraps an angle to the range [-pi, pi].
+
+    :param angle: Angle to be wrapped (in radians)
+    :return: Wrapped angle in the range [-pi, pi]
+    """
+    return (angle + np.pi) % (2 * np.pi) - np.pi
 
 class DifferentialDriveSimulatedRobot(SimulatedRobot):
     """
@@ -128,6 +136,8 @@ class DifferentialDriveSimulatedRobot(SimulatedRobot):
         nu_sk = nu_sk_1 + K@(nu_d - nu_sk_1) + wsk*self.dt
         
         self.xsk  = np.concatenate([eta_sk, nu_sk])
+
+        self.xsk[2,0] = WrapAngle(self.xsk[2,0]) # wrap angle for visulization
         
         if self.k % self.visualizationInterval == 0:
                 self.PlotRobot()

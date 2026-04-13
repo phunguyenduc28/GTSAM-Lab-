@@ -6,6 +6,15 @@ import copy
 import gtsam
 from gtsam.symbol_shorthand import L, X
 
+def WrapAngle(angle):
+    """
+    Wraps an angle to the range [-pi, pi].
+
+    :param angle: Angle to be wrapped (in radians)
+    :return: Wrapped angle in the range [-pi, pi]
+    """
+    return (angle + np.pi) % (2 * np.pi) - np.pi
+
 class GSLAM(FEKFMBL):
     """
     Class implementing the Feature-based Extended Kalman Filter for Simultaneous Localization and Mapping (FEKFSLAM).
@@ -234,7 +243,7 @@ class GSLAM(FEKFMBL):
         xk_1_robot = self.GetRobotPose(xk_1) # augmented state with robot pose and new features
         # print(f"prediction robot state {xk_1_robot}")
         xk_bar_robot = self.f(xk_1_robot, uk)
-        # print(f"prediction xk bar robot {xk_bar_robot}")
+        # xk_bar_robot[2,0] = WrapAngle(xk_bar_robot[2,0])
 
         Jfx = self.Jfx(xk_bar_robot)
         Jfw = self.Jfw(xk_bar_robot)
@@ -295,7 +304,7 @@ class GSLAM(FEKFMBL):
         updated_estimate = isam.calculateEstimate()
         
         pose = updated_estimate.atPose2(X(i + 1))
-        xk = np.array([[pose.x()], [pose.y()], [pose.theta()]])
+        xk = np.array([[pose.x()], [pose.y()], [WrapAngle(pose.theta())]])
         marginals = gtsam.Marginals(isam.getFactorsUnsafe(), updated_estimate)
         Pk = marginals.marginalCovariance(X(i + 1))
 
