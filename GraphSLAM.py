@@ -6,6 +6,15 @@ import copy
 import gtsam
 from gtsam.symbol_shorthand import L, X
 
+def WrapAngle(angle):
+    """
+    Wraps an angle to the range [-pi, pi].
+
+    :param angle: Angle to be wrapped (in radians)
+    :return: Wrapped angle in the range [-pi, pi]
+    """
+    return (angle + np.pi) % (2 * np.pi) - np.pi
+
 class GSLAM(FEKFMBL):
     """
     Class implementing the Feature-based Extended Kalman Filter for Simultaneous Localization and Mapping (FEKFSLAM).
@@ -31,6 +40,8 @@ class GSLAM(FEKFMBL):
         self.global_graph = None
         self.global_estimate = None
         self.Pk_accumulated = None
+
+        self.window_size = 50
 
         self.iter_isam = 1
         return
@@ -262,7 +273,7 @@ class GSLAM(FEKFMBL):
     
     def GraphOptimization(self, xk_1, Pk_1, zm, Rm, zf, Rf, H):
         return
-    def Update(self, zm, Rm, zf, Rf, xk_bar, Pk_bar, current_estimate, isam):
+    def Update(self, zm, Rm, zf, Rf, H, xk_bar, Pk_bar, current_estimate, isam):
         """Part 1: Add the odometry at the current step and the compass measurment. Optimize, get th results, and override"""
         if zm == [] and zf == []:
             return xk_bar, Pk_bar, current_estimate
@@ -289,13 +300,22 @@ class GSLAM(FEKFMBL):
             # COMPASS_NOISE = gtsam.noiseModel.Isotropic.Variance(1, Rm[0,0])
             rot_factor = gtsam.PoseRotationPrior2D(X(i + 1), gtsam.Pose2(xk_bar[0,0], xk_bar[1,0], heading), COMPASS_NOISE) # noise model of pose rotation should be size of 1
             new_factors.add(rot_factor)
-        
+
+        if len(zf) > 0:
+            for k, f in enumerate(zf):
+                if H[k] is not None:
+                    range_value = np.sqrt(f[0,0]**2 + f[1,0]**2)
+                    Jr = np.array([[f[0,0] / range_value, f[1,0] / range_value]])
+                    cov = Jr @ Rf[k] @ Jr.T
+                    RANGE_NOISE = gtsam.noiseModel.Diagonal.Variances(np.array([cov[0,0]]))
+                    range_factor = gtsam.RangeFactor2D(X(i+1), L(H[k]+1), range_value, RANGE_NOISE)
+                    new_factors.add(range_factor)
         # Update 
         isam.update(new_factors, new_values)
         updated_estimate = isam.calculateEstimate()
         
         pose = updated_estimate.atPose2(X(i + 1))
-        xk = np.array([[pose.x()], [pose.y()], [pose.theta()]])
+        xk = np.array([[pose.x()], [pose.y()], [WrapAngle(pose.theta())]])
         marginals = gtsam.Marginals(isam.getFactorsUnsafe(), updated_estimate)
         Pk = marginals.marginalCovariance(X(i + 1))
 
@@ -337,13 +357,11 @@ class GSLAM(FEKFMBL):
             Hm = Hm_temp
         zf, Rf = self.GetFeatures()
         self.H = self.DataAssociation(self.xk_bar, self.Pk_bar, zf, Rf) # Hypothesis matrix
+        print(f"localize {self.H} zf {zf}, Rf {Rf}")
         zp, Rp, Hp, Vp, znp, Rnp = self.SplitFeatures(self.xk_bar, zf, Rf, self.H)
 
-        xk_isam, Pk_isam, current_estimate = self.Update(zm, Rm, zp, Rp, self.xk_bar, self.Pk_bar, current_estimate, isam)
+        xk_isam, Pk_isam, current_estimate = self.Update(zm, Rm, zf, Rf, self.H, self.xk_bar, self.Pk_bar, current_estimate, isam)
         self.xk, self.Pk = xk_isam, Pk_isam
-
-        # print(f"dead reckoning {self.xk_bar} isam {xk_isam}")
-        # print(f"dead reckoning {self.Pk_bar} isam {Pk_isam}")
 
         # Use the variable names zm, zf, Rf, znp, Rnp so that the plotting functions work
         self.Log(self.robot.xsk, self.GetRobotPose(self.xk), self.GetRobotPoseCovariance(self.Pk),
@@ -369,14 +387,13 @@ class GSLAM(FEKFMBL):
         Pk_1_plus = copy.deepcopy(Pk_1)
         for feature in self.robot.M:
             xy_feature = feature.boxplus(x0.ominus())
-            noise = np.random.normal(np.zeros(shape=(2,1)), np.array([np.sqrt(self.robot.Rxy.diagonal())]).T)
-            xy_feature = xy_feature + noise
+            # noise = np.random.normal(np.zeros(shape=(2,1)), np.array([np.sqrt(self.robot.Rxy.diagonal())]).T)
+            # xy_feature = xy_feature + noise
 
             xk_1_plus = np.vstack((xk_1_plus, xy_feature))
             Pk_1_plus = block_diag(Pk_1_plus, self.robot.Rxy)
 
         xk_1, Pk_1 = xk_1_plus, Pk_1_plus
-        print(xk_1)
         
         self.Pk_accumulated = P0 # initial value for accumulation 
 
@@ -391,15 +408,18 @@ class GSLAM(FEKFMBL):
         parameters.relinearizeSkip = 1
         isam = gtsam.ISAM2(parameters)
 
-        PRIOR_NOISE = gtsam.noiseModel.Diagonal.Sigmas(np.array([1e-6, 1e-6, 1e-6]))
+        PRIOR_POSE_NOISE = gtsam.noiseModel.Diagonal.Sigmas(np.array([1e-6, 1e-6, 1e-6]))
+        PRIOR_MEASUREMENT_NOISE = gtsam.noiseModel.Diagonal.Sigmas(np.array([1e-6, 1e-6]))
         prior_pose = gtsam.Pose2(0.0, 0.0, 0.0)
 
-        self.global_graph.add(gtsam.PriorFactorPose2(X(1), prior_pose, PRIOR_NOISE))
+        self.global_graph.add(gtsam.PriorFactorPose2(X(1), prior_pose, PRIOR_POSE_NOISE))
         self.global_estimate.insert(X(1), prior_pose)
-
+        
         # Part 2: initial estimate of the features 
-        # for i, feature in enumerate(self.robot.M):
-        #     self.global_estimate.insert(L(i + 1), gtsam.Point2(feature[0,0], feature[1,0]))
+        for i, feature in enumerate(self.robot.M):
+            xy_feature = xk_1[3 + 2*i: 5 + 2*i]
+            self.global_graph.add(gtsam.PriorFactorPoint2(L(i+1), gtsam.Point2(feature[0,0], feature[1,0]), PRIOR_MEASUREMENT_NOISE))
+            self.global_estimate.insert(L(i + 1), gtsam.Point2(feature[0,0], feature[1,0]))
 
         # Initial ISAM update
         isam.update(self.global_graph, self.global_estimate)
@@ -407,7 +427,12 @@ class GSLAM(FEKFMBL):
         # Loop variables
         current_estimate = isam.calculateEstimate()
 
-        for self.k in range(0, self.kSteps):
+        # --- IMPORTANT: Clear the buffers after the initial update ---
+        self.global_graph = gtsam.NonlinearFactorGraph()
+        self.global_estimate = gtsam.Values()
+
+        for k in range(0, self.kSteps):
+            self.k = k
             xsk = self.robot.fs(xsk_1, usk)  # Simulate the robot motion
             xk, xk_bar, Pk, current_estimate = self.Localize(xk_1, Pk_1, current_estimate, isam)  # Localize the robot (Add xk_bar for logging)
             self.xk = xk # store the value for plotting
